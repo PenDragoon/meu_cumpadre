@@ -26,6 +26,8 @@ import type { TutorPreferences } from '../prompts.js';
 
 const SILENCE_FRAME_16K_20MS = Buffer.alloc(GEMINI_FRAME_20MS_BYTES);
 const SPEECH_RMS_THRESHOLD = 0.008;
+// Keepalive before Gemini Live API's 120s inactivity timeout without streaming continuous silence
+const KEEPALIVE_INTERVAL_MS = 90_000;
 
 export interface SessionStartOptions {
   voiceChannel: VoiceBasedChannel;
@@ -58,6 +60,9 @@ export class GuildVoiceSession {
   private pumpTimer: NodeJS.Timeout | null = null;
 
   private lastUserSpeechAt = Date.now();
+  private lastClientMessageAt = Date.now();
+  private trailingSilenceFrames = 0;
+  private audioStreamOpen = false;
   private tutorIsSpeaking = false;
   private destroyed = false;
 
@@ -296,12 +301,15 @@ export class GuildVoiceSession {
   }
 
   private startAudioPump(): void {
-    // Stream steady 20ms 16kHz PCM frames to Gemini (real audio when speaking, silence otherwise)
-    // so Gemini's server VAD accurately detects end-of-speech after VAD_SILENCE_DURATION_MS.
+    // Only stream real speech + short trailing silence so Gemini VAD closes the turn,
+    // avoiding continuous silent audio tokens while nobody is talking.
+    const trailingFramesAfterSpeech = Math.ceil((this.config.vadSilenceDurationMs + 500) / 20);
+
     this.pumpTimer = setInterval(() => {
       if (this.destroyed || !this.tutor.isConnected) return;
 
-      const idleMs = Date.now() - this.lastUserSpeechAt;
+      const now = Date.now();
+      const idleMs = now - this.lastUserSpeechAt;
       if (idleMs > this.config.idleTimeoutMs && !this.tutorIsSpeaking) {
         const mins = Math.round(this.config.idleTimeoutMs / 60_000);
         this.destroy(
@@ -314,8 +322,29 @@ export class GuildVoiceSession {
         const frame = this.inputPcmBuffer.subarray(0, GEMINI_FRAME_20MS_BYTES);
         this.inputPcmBuffer = this.inputPcmBuffer.subarray(GEMINI_FRAME_20MS_BYTES);
         this.tutor.sendAudioPcm16k(frame);
-      } else {
+        this.trailingSilenceFrames = trailingFramesAfterSpeech;
+        this.audioStreamOpen = true;
+        this.lastClientMessageAt = now;
+        return;
+      }
+
+      if (this.trailingSilenceFrames > 0) {
         this.tutor.sendAudioPcm16k(SILENCE_FRAME_16K_20MS);
+        this.trailingSilenceFrames--;
+        this.lastClientMessageAt = now;
+
+        if (this.trailingSilenceFrames === 0 && this.audioStreamOpen) {
+          this.tutor.sendAudioStreamEnd();
+          this.audioStreamOpen = false;
+        }
+        return;
+      }
+
+      // Send a single 20ms keepalive before Gemini's 120s inactivity timeout
+      if (now - this.lastClientMessageAt >= KEEPALIVE_INTERVAL_MS) {
+        this.tutor.sendAudioPcm16k(SILENCE_FRAME_16K_20MS);
+        this.tutor.sendAudioStreamEnd();
+        this.lastClientMessageAt = now;
       }
     }, 20);
   }

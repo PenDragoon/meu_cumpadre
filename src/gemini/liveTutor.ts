@@ -115,7 +115,10 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
           },
         },
         contextWindowCompression: {
-          slidingWindow: {},
+          triggerTokens: '12000',
+          slidingWindow: {
+            targetTokens: '6000',
+          },
         },
         sessionResumption: {
           handle: this.resumptionHandle,
@@ -233,6 +236,15 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
           mimeType: 'audio/pcm;rate=16000',
         },
       });
+    } catch (err) {
+      this.emit('error', err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  sendAudioStreamEnd(): void {
+    if (!this.session || this.closing || this.reconnecting) return;
+    try {
+      this.session.sendRealtimeInput({ audioStreamEnd: true });
     } catch (err) {
       this.emit('error', err instanceof Error ? err : new Error(String(err)));
     }

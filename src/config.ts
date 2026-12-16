@@ -37,7 +37,7 @@ export function loadConfig(): BotConfig {
     discordGuildId: process.env.DISCORD_GUILD_ID?.trim() || undefined,
     geminiApiKey: requireEnv('GEMINI_API_KEY'),
     geminiLiveModel: process.env.GEMINI_LIVE_MODEL?.trim() || 'gemini-4-live',
-    geminiSummaryModel: process.env.GEMINI_SUMMARY_MODEL?.trim() || 'gemini-4-hydrogen',
+    geminiSummaryModel: process.env.GEMINI_SUMMARY_MODEL?.trim() || 'gemini-3.5-flash-lite',
     defaultVoiceName: process.env.GEMINI_VOICE_NAME?.trim() || 'Aoede',
     vadSilenceDurationMs: parsePositiveInt(process.env.VAD_SILENCE_DURATION_MS, 1300),
     idleTimeoutMs: parsePositiveInt(process.env.IDLE_TIMEOUT_MINUTES, 5) * 60_000,
