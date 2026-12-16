@@ -295,7 +295,7 @@ async function handleGiria(interaction: ChatInputCommandInteraction): Promise<vo
   }
 
   session.sendTextMessageToTutor(
-    'Your friend wants to learn a real corporate/tech English slang expression right now. Pick ONE genuinely useful expression devs and tech teams use in Slack or standups (something you have not taught yet this call), explain it casually in 1-2 sentences with a realistic dev example, and challenge them to use it in a sentence of their own.'
+    'Your friend wants to learn ONE real corporate/tech English slang expression right now. Speak slowly and clearly in simple English: say the expression clearly, explain what it means in 1 simple sentence, give 1 short easy example from a dev workday, and invite your friend to try using it in a short sentence.'
   );
 
   await interaction.reply({
