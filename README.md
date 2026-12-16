@@ -53,7 +53,9 @@ Entre primeiro em um canal de voz no seu servidor e digite no chat:
 
 | Comando | Descrição |
 | :--- | :--- |
-| `/entrar [nivel] [tema] [voz]` | O bot entra na sua call e começa a aula |
+| `/meu-cumpadre [nivel] [voz]` | O Cumpadre entra na sua call para bater papo casual em inglês |
+| `/memoria` | Mostra o que o Cumpadre lembra sobre você e suas conversas anteriores |
+| `/lembrar <fato>` | Salva um fato novo na memória persistente |
 | `/tema <assunto>` | Troca o tema da conversa na hora (ex.: `entrevista de emprego`, `viagem`, `daily standup`) |
 | `/nivel <valor>` | Muda entre `Iniciante`, `Intermediário` ou `Avançado` |
 | `/voz <nome>` | Troca a voz do tutor (`Aoede`, `Puck`, `Kore`, `Charon`, `Fenrir`, `Leda`) |

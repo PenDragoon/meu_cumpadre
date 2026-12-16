@@ -11,7 +11,7 @@ export const PRESET_VOICES = [
 
 export const slashCommands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = [
   new SlashCommandBuilder()
-    .setName('entrar')
+    .setName('meu-cumpadre')
     .setDescription('Entra na call para bater um papo casual em inglês com correções por voz')
     .addStringOption((opt) =>
       opt

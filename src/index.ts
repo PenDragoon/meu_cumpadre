@@ -64,7 +64,7 @@ async function handleEntrar(interaction: ChatInputCommandInteraction): Promise<v
   const voiceChannel = interaction.member.voice.channel;
   if (!voiceChannel) {
     await interaction.reply({
-      content: '🎧 Entre primeiro em um canal de voz e depois use `/entrar`!',
+      content: '🎧 Entre primeiro em um canal de voz e depois use `/meu-cumpadre`!',
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -169,7 +169,7 @@ async function handleTema(interaction: ChatInputCommandInteraction): Promise<voi
   const session = activeSessions.get(interaction.guildId);
   if (!session) {
     await interaction.reply({
-      content: 'Entre primeiro na call com `/entrar` para trocar o tema.',
+      content: 'Entre primeiro na call com `/meu-cumpadre` para trocar o tema.',
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -186,7 +186,7 @@ async function handleNivel(interaction: ChatInputCommandInteraction): Promise<vo
   const session = activeSessions.get(interaction.guildId);
   if (!session) {
     await interaction.reply({
-      content: 'Entre primeiro na call com `/entrar` para trocar o nível.',
+      content: 'Entre primeiro na call com `/meu-cumpadre` para trocar o nível.',
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -203,7 +203,7 @@ async function handleVoz(interaction: ChatInputCommandInteraction): Promise<void
   const session = activeSessions.get(interaction.guildId);
   if (!session) {
     await interaction.reply({
-      content: 'Entre primeiro na call com `/entrar` para trocar a voz.',
+      content: 'Entre primeiro na call com `/meu-cumpadre` para trocar a voz.',
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -285,7 +285,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   try {
     switch (interaction.commandName) {
-      case 'entrar':
+      case 'meu-cumpadre':
         await handleEntrar(interaction);
         break;
       case 'sair':

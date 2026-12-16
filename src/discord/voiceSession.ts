@@ -273,7 +273,7 @@ export class GuildVoiceSession {
 
     this.tutor.on('closed', (reason) => {
       if (!this.destroyed) {
-        this.destroy(`⚠️ A conexão com o Gemini Live foi encerrada (${reason}). Use \`/entrar\` para começar novamente.`);
+        this.destroy(`⚠️ A conexão com o Gemini Live foi encerrada (${reason}). Use \`/meu-cumpadre\` para começar novamente.`);
       }
     });
   }
@@ -356,7 +356,7 @@ export class GuildVoiceSession {
       if (idleMs > this.config.idleTimeoutMs && !this.tutorIsSpeaking) {
         const mins = Math.round(this.config.idleTimeoutMs / 60_000);
         this.destroy(
-          `💤 Encerrei a sessão após ${mins} minutos sem fala para economizar sua cota da API. Use \`/entrar\` quando quiser voltar!`
+          `💤 Encerrei a sessão após ${mins} minutos sem fala para economizar sua cota da API. Use \`/meu-cumpadre\` quando quiser voltar!`
         );
         return;
       }
