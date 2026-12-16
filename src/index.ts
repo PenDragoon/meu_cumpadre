@@ -13,8 +13,10 @@ import { generateDependencyReport } from '@discordjs/voice';
 import { loadConfig, type ProficiencyLevel } from './config.js';
 import { slashCommands } from './discord/commands.js';
 import { GuildVoiceSession } from './discord/voiceSession.js';
+import { MemoryStore, formatMemoryForDiscord } from './memory/memoryStore.js';
 
 const config = loadConfig();
+const memoryStore = new MemoryStore();
 const activeSessions = new Map<string, GuildVoiceSession>();
 
 const client = new Client({
@@ -79,15 +81,21 @@ async function handleEntrar(interaction: ChatInputCommandInteraction): Promise<v
 
   const level = (interaction.options.getString('nivel') as ProficiencyLevel | null) ?? 'intermediate';
   const voiceName = interaction.options.getString('voz') ?? config.defaultVoiceName;
+  const displayName = interaction.member.displayName || interaction.user.username;
 
   await interaction.deferReply();
+
+  const userMemory = await memoryStore.load(interaction.user.id, displayName);
 
   const session = new GuildVoiceSession({
     voiceChannel,
     textChannel: getSendableChannel(interaction),
     ownerUserId: interaction.user.id,
+    ownerDisplayName: displayName,
     config,
     preferences: { level, voiceName },
+    memoryStore,
+    userMemory,
     onEnded: () => {
       if (activeSessions.get(interaction.guild!.id) === session) {
         activeSessions.delete(interaction.guild!.id);
@@ -99,8 +107,17 @@ async function handleEntrar(interaction: ChatInputCommandInteraction): Promise<v
 
   try {
     await session.start();
+    const memoryHint =
+      userMemory.totalSessions > 0
+        ? `🧠 Memória carregada (${userMemory.totalSessions} papo(s) anteriores lembrados).`
+        : '🧠 Memória ativada! Tudo que a gente conversar fica salvo pras próximas calls.';
+
     await interaction.editReply(
-      `🎙️ **Tô na área em ${voiceChannel.name}!** Pode puxar papo em inglês sobre o que quiser — vou conversando de boa e te dando uns toques por voz quando precisar. (Quando acabar, manda \`/sair\`.)`
+      [
+        `🎙️ **Tô na área em ${voiceChannel.name}!** Pode puxar papo em inglês sobre WoW, dev, tech ou o que der na telha.`,
+        memoryHint,
+        '💡 Comandos extras: `/memoria`, `/lembrar`, `/resumo`, `/sair`.',
+      ].join('\n')
     );
   } catch (err) {
     session.destroy();
@@ -124,16 +141,26 @@ async function handleSair(interaction: ChatInputCommandInteraction): Promise<voi
   await interaction.deferReply();
 
   let summary = '';
+  let savedMemory = false;
   try {
-    summary = await session.generateSummary();
+    const [sum, saved] = await Promise.all([
+      session.generateSummary().catch((err) => {
+        console.error('[Bot] Erro ao gerar resumo no /sair:', err);
+        return '';
+      }),
+      session.persistSessionMemory(),
+    ]);
+    summary = sum;
+    savedMemory = saved;
   } catch (err) {
-    console.error('[Bot] Erro ao gerar resumo no /sair:', err);
+    console.error('[Bot] Erro ao finalizar sessão no /sair:', err);
   }
 
   session.destroy();
 
-  const header = '👋 **Sessão encerrada!** Até a próxima prática.';
-  const body = summary ? `${header}\n\n📝 **Resumo da aula:**\n${summary}` : header;
+  const memNote = savedMemory ? ' 🧠 *(Memória atualizada para a próxima call!)*' : '';
+  const header = `👋 **Valeu pelo papo!**${memNote}`;
+  const body = summary ? `${header}\n\n📝 **Resumo da conversa:**\n${summary}` : header;
   await interaction.editReply(body.slice(0, 2000));
 }
 
@@ -209,6 +236,40 @@ async function handleResumo(interaction: ChatInputCommandInteraction): Promise<v
   }
 }
 
+async function handleMemoria(interaction: ChatInputCommandInteraction): Promise<void> {
+  const displayName =
+    interaction.member instanceof GuildMember
+      ? interaction.member.displayName
+      : interaction.user.username;
+  const memory = await memoryStore.load(interaction.user.id, displayName);
+  await interaction.reply({
+    content: formatMemoryForDiscord(memory),
+    flags: MessageFlags.Ephemeral,
+  });
+}
+
+async function handleLembrar(interaction: ChatInputCommandInteraction): Promise<void> {
+  const fato = interaction.options.getString('fato', true).trim();
+  const displayName =
+    interaction.member instanceof GuildMember
+      ? interaction.member.displayName
+      : interaction.user.username;
+
+  const updated = await memoryStore.addManualFact(interaction.user.id, displayName, fato);
+
+  if (interaction.guildId) {
+    const session = activeSessions.get(interaction.guildId);
+    if (session && session.ownerUserId === interaction.user.id) {
+      session.refreshMemory(updated);
+    }
+  }
+
+  await interaction.reply({
+    content: `🧠 Anotado na memória permanente: **${fato}**`,
+    flags: MessageFlags.Ephemeral,
+  });
+}
+
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`[Bot] Online como ${readyClient.user.tag}`);
   console.log('[Voice Dependencies]\n' + generateDependencyReport());
@@ -241,6 +302,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
         break;
       case 'resumo':
         await handleResumo(interaction);
+        break;
+      case 'memoria':
+        await handleMemoria(interaction);
+        break;
+      case 'lembrar':
+        await handleLembrar(interaction);
         break;
       default:
         break;

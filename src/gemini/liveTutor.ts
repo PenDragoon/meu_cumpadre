@@ -8,7 +8,9 @@ import {
   type Session,
 } from '@google/genai';
 import type { BotConfig } from '../config.js';
+import type { ExtractedMemoryDelta, UserMemory } from '../memory/memoryStore.js';
 import {
+  buildMemoryExtractionPrompt,
   buildSummaryPrompt,
   buildTutorSystemInstruction,
   type TutorPreferences,
@@ -37,6 +39,7 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
   private readonly config: BotConfig;
 
   private prefs: TutorPreferences;
+  private memory?: UserMemory;
   private session: Session | null = null;
   private resumptionHandle: string | undefined;
   private closing = false;
@@ -46,10 +49,11 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
   private pendingTutorTranscript = '';
   private readonly transcriptHistory: TranscriptEntry[] = [];
 
-  constructor(config: BotConfig, initialPrefs: TutorPreferences) {
+  constructor(config: BotConfig, initialPrefs: TutorPreferences, initialMemory?: UserMemory) {
     super();
     this.config = config;
     this.prefs = { ...initialPrefs };
+    this.memory = initialMemory;
 
     // Live API requires v1beta
     this.liveAi = new GoogleGenAI({
@@ -79,15 +83,22 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
     this.closing = false;
     await this.openSession();
     if (greetOnConnect) {
-      const greeting = this.prefs.topic
-        ? `Your friend just joined the Discord voice call. Greet them casually in English in 1-2 short sentences and kick off a relaxed chat about ${this.prefs.topic}.`
-        : 'Your friend just hopped into the Discord voice call. Greet them like a chill buddy in 1-2 short casual sentences in English (for example asking how their day is going or what they have been up to).';
+      let greeting: string;
+      if (this.prefs.topic) {
+        greeting = `Your friend just joined the Discord voice call. Greet them casually in English in 1-2 short sentences and kick off a relaxed chat about ${this.prefs.topic}.`;
+      } else if (this.memory && this.memory.totalSessions > 0 && this.memory.recentSessions.length > 0) {
+        greeting =
+          'Your friend just hopped back into the Discord voice call! Greet them like a real buddy in 1-2 short casual sentences in English, and naturally reference something you remember from your last chat or ask what they have been playing/building lately.';
+      } else {
+        greeting =
+          'Your friend just hopped into the Discord voice call. Greet them like a chill gamer/dev buddy in 1-2 short casual sentences in English (ask how their day is going or if they have been playing WoW or coding anything cool).';
+      }
       this.sendTextPrompt(greeting);
     }
   }
 
   private async openSession(): Promise<void> {
-    const systemText = buildTutorSystemInstruction(this.prefs);
+    const systemText = buildTutorSystemInstruction(this.prefs, this.memory);
 
     this.session = await this.liveAi.live.connect({
       model: this.config.geminiLiveModel,
@@ -274,7 +285,7 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
       return;
     }
 
-    const updatedInstruction = buildTutorSystemInstruction(this.prefs);
+    const updatedInstruction = buildTutorSystemInstruction(this.prefs, this.memory);
     const dynamicSession = this.session as Session & {
       sendContextUpdate?: (params: {
         systemInstruction: { parts: Array<{ text: string }> };
@@ -291,6 +302,24 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
       this.sendTextPrompt(updateMsg);
     } else {
       await this.reconnect('Atualização de tema/nível');
+    }
+  }
+
+  refreshMemory(updatedMemory: UserMemory): void {
+    this.memory = updatedMemory;
+    if (!this.session || this.closing) return;
+
+    const updatedInstruction = buildTutorSystemInstruction(this.prefs, this.memory);
+    const dynamicSession = this.session as Session & {
+      sendContextUpdate?: (params: {
+        systemInstruction: { parts: Array<{ text: string }> };
+      }) => void;
+    };
+
+    if (typeof dynamicSession.sendContextUpdate === 'function') {
+      dynamicSession.sendContextUpdate({
+        systemInstruction: { parts: [{ text: updatedInstruction }] },
+      });
     }
   }
 
@@ -333,6 +362,46 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
       interaction.output_text?.trim() ||
       'Não foi possível gerar o resumo da sessão neste momento.'
     );
+  }
+
+  async extractMemoryDelta(existingMemory: UserMemory): Promise<ExtractedMemoryDelta | null> {
+    this.flushTranscripts();
+
+    // Skip memory extraction if the user barely spoke in the session
+    const userTurns = this.transcriptHistory.filter((t) => t.speaker === 'user');
+    if (userTurns.length === 0) {
+      return null;
+    }
+
+    const prompt = buildMemoryExtractionPrompt(this.transcriptHistory, existingMemory);
+    const interaction = await this.summaryAi.interactions.create({
+      model: this.config.geminiSummaryModel,
+      input: prompt,
+      store: false,
+    });
+
+    const raw = interaction.output_text?.trim();
+    if (!raw) return null;
+
+    const cleaned = raw
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    const parsed = JSON.parse(cleaned) as Partial<ExtractedMemoryDelta>;
+    return {
+      newFacts: Array.isArray(parsed.newFacts) ? parsed.newFacts.filter((x): x is string => typeof x === 'string') : [],
+      mistakes: Array.isArray(parsed.mistakes)
+        ? parsed.mistakes.filter(
+            (m): m is { mistake: string; betterForm: string } =>
+              Boolean(m && typeof m.mistake === 'string' && typeof m.betterForm === 'string')
+          )
+        : [],
+      sessionSummary: typeof parsed.sessionSummary === 'string' ? parsed.sessionSummary : '',
+      followUps: Array.isArray(parsed.followUps)
+        ? parsed.followUps.filter((x): x is string => typeof x === 'string')
+        : [],
+    };
   }
 
   close(): void {

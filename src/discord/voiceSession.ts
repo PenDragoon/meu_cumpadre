@@ -22,6 +22,7 @@ import {
 import { TurnAudioStream } from '../audio/outputStream.js';
 import type { BotConfig } from '../config.js';
 import { GeminiLiveTutor, type TranscriptEntry } from '../gemini/liveTutor.js';
+import type { MemoryStore, UserMemory } from '../memory/memoryStore.js';
 import type { TutorPreferences } from '../prompts.js';
 
 const SILENCE_FRAME_16K_20MS = Buffer.alloc(GEMINI_FRAME_20MS_BYTES);
@@ -33,8 +34,11 @@ export interface SessionStartOptions {
   voiceChannel: VoiceBasedChannel;
   textChannel: SendableChannels | null;
   ownerUserId: string;
+  ownerDisplayName: string;
   config: BotConfig;
   preferences: TutorPreferences;
+  memoryStore: MemoryStore;
+  userMemory: UserMemory;
   onEnded: () => void;
 }
 
@@ -42,9 +46,12 @@ export class GuildVoiceSession {
   readonly guildId: string;
   readonly voiceChannelId: string;
   readonly ownerUserId: string;
+  readonly ownerDisplayName: string;
 
   private readonly textChannel: SendableChannels | null;
   private readonly config: BotConfig;
+  private readonly memoryStore: MemoryStore;
+  private userMemory: UserMemory;
   private readonly onEnded: () => void;
 
   private readonly connection: VoiceConnection;
@@ -64,14 +71,18 @@ export class GuildVoiceSession {
   private trailingSilenceFrames = 0;
   private audioStreamOpen = false;
   private tutorIsSpeaking = false;
+  private memoryPersisted = false;
   private destroyed = false;
 
   constructor(options: SessionStartOptions) {
     this.guildId = options.voiceChannel.guild.id;
     this.voiceChannelId = options.voiceChannel.id;
     this.ownerUserId = options.ownerUserId;
+    this.ownerDisplayName = options.ownerDisplayName;
     this.textChannel = options.textChannel;
     this.config = options.config;
+    this.memoryStore = options.memoryStore;
+    this.userMemory = options.userMemory;
     this.onEnded = options.onEnded;
 
     // selfDeaf MUST be false so the bot can hear the user in the voice channel
@@ -90,7 +101,7 @@ export class GuildVoiceSession {
     });
     this.connection.subscribe(this.player);
 
-    this.tutor = new GeminiLiveTutor(options.config, options.preferences);
+    this.tutor = new GeminiLiveTutor(options.config, options.preferences, options.userMemory);
     this.wireEvents();
   }
 
@@ -112,6 +123,33 @@ export class GuildVoiceSession {
     return this.tutor.generateStudySummary();
   }
 
+  refreshMemory(updated: UserMemory): void {
+    this.userMemory = updated;
+    this.tutor.refreshMemory(updated);
+  }
+
+  async persistSessionMemory(): Promise<boolean> {
+    if (this.memoryPersisted) return false;
+    this.memoryPersisted = true;
+
+    try {
+      const delta = await this.tutor.extractMemoryDelta(this.userMemory);
+      if (!delta) return false;
+      this.userMemory = await this.memoryStore.applySessionDelta(
+        this.ownerUserId,
+        this.ownerDisplayName,
+        delta
+      );
+      console.log(
+        `[Memory] Memória atualizada para ${this.ownerDisplayName}: +${delta.newFacts.length} fatos, +${delta.mistakes.length} ajustes.`
+      );
+      return true;
+    } catch (err) {
+      console.error('[Memory] Falha ao salvar memória da sessão:', err);
+      return false;
+    }
+  }
+
   sendTextMessageToTutor(text: string): void {
     this.lastUserSpeechAt = Date.now();
     this.tutor.sendTextPrompt(text);
@@ -131,6 +169,11 @@ export class GuildVoiceSession {
 
     this.abortTutorPlayback();
     this.tutor.close();
+
+    // Auto-save persistent memory even if user left voice channel without /sair
+    if (!this.memoryPersisted) {
+      void this.persistSessionMemory();
+    }
 
     try {
       this.player.stop(true);

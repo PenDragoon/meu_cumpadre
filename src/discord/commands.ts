@@ -82,4 +82,21 @@ export const slashCommands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = 
     .setName('resumo')
     .setDescription('Gera um resumo das correções e vocabulário da conversa até agora')
     .toJSON(),
+
+  new SlashCommandBuilder()
+    .setName('memoria')
+    .setDescription('Mostra tudo que o Cumpadre lembra sobre você e suas conversas anteriores')
+    .toJSON(),
+
+  new SlashCommandBuilder()
+    .setName('lembrar')
+    .setDescription('Salva algo na memória persistente do Cumpadre (ex: classe no WoW, projeto atual)')
+    .addStringOption((opt) =>
+      opt
+        .setName('fato')
+        .setDescription('O que você quer que o Cumpadre lembre nas próximas calls')
+        .setRequired(true)
+        .setMaxLength(200)
+    )
+    .toJSON(),
 ];
