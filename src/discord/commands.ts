@@ -12,11 +12,11 @@ export const PRESET_VOICES = [
 export const slashCommands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = [
   new SlashCommandBuilder()
     .setName('entrar')
-    .setDescription('Entra na sua call de voz para treinar inglês falado com correções ao vivo')
+    .setDescription('Entra na call para bater um papo casual em inglês com correções por voz')
     .addStringOption((opt) =>
       opt
         .setName('nivel')
-        .setDescription('Seu nível atual de inglês (padrão: intermediário)')
+        .setDescription('Seu nível atual de inglês (opcional, padrão: intermediário)')
         .setRequired(false)
         .addChoices(
           { name: 'Iniciante (A1-A2)', value: 'beginner' },
@@ -26,15 +26,8 @@ export const slashCommands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = 
     )
     .addStringOption((opt) =>
       opt
-        .setName('tema')
-        .setDescription('Tema da conversa (ex: entrevista de emprego, viagens, dia a dia, tech)')
-        .setRequired(false)
-        .setMaxLength(150)
-    )
-    .addStringOption((opt) =>
-      opt
         .setName('voz')
-        .setDescription('Voz do tutor')
+        .setDescription('Voz do cumpadre (opcional)')
         .setRequired(false)
         .addChoices(...PRESET_VOICES)
     )

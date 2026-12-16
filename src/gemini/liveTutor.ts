@@ -79,9 +79,10 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
     this.closing = false;
     await this.openSession();
     if (greetOnConnect) {
-      this.sendTextPrompt(
-        'The learner just joined the Discord voice call. Greet them warmly in English in 2 short sentences, mention the topic, and ask a friendly opening question.'
-      );
+      const greeting = this.prefs.topic
+        ? `Your friend just joined the Discord voice call. Greet them casually in English in 1-2 short sentences and kick off a relaxed chat about ${this.prefs.topic}.`
+        : 'Your friend just hopped into the Discord voice call. Greet them like a chill buddy in 1-2 short casual sentences in English (for example asking how their day is going or what they have been up to).';
+      this.sendTextPrompt(greeting);
     }
   }
 
@@ -272,9 +273,10 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
       dynamicSession.sendContextUpdate({
         systemInstruction: { parts: [{ text: updatedInstruction }] },
       });
-      this.sendTextPrompt(
-        `Context updated. New level: ${this.prefs.level}. New topic: ${this.prefs.topic}. Acknowledge briefly in English and ask a question about the new topic.`
-      );
+      const updateMsg = this.prefs.topic
+        ? `Context updated. Level: ${this.prefs.level}. Topic: ${this.prefs.topic}. React casually in English and steer the chat there.`
+        : `Context updated. Level: ${this.prefs.level}. Free casual hangout chat. React casually in English and keep chatting naturally.`;
+      this.sendTextPrompt(updateMsg);
     } else {
       await this.reconnect('Atualização de tema/nível');
     }

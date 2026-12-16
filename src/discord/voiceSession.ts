@@ -336,7 +336,7 @@ export class GuildVoiceSession {
 
   private async postTranscript(entry: TranscriptEntry): Promise<void> {
     if (!this.textChannel) return;
-    const prefix = entry.speaker === 'user' ? '🗣️ **Você:**' : '🎓 **Tutor:**';
+    const prefix = entry.speaker === 'user' ? '🗣️ **Você:**' : '🤝 **Cumpadre:**';
     const text = entry.text.slice(0, 1900);
     try {
       await this.textChannel.send(`${prefix} ${text}`);

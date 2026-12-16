@@ -78,7 +78,6 @@ async function handleEntrar(interaction: ChatInputCommandInteraction): Promise<v
   }
 
   const level = (interaction.options.getString('nivel') as ProficiencyLevel | null) ?? 'intermediate';
-  const topic = interaction.options.getString('tema')?.trim() || 'Everyday conversation & daily routine';
   const voiceName = interaction.options.getString('voz') ?? config.defaultVoiceName;
 
   await interaction.deferReply();
@@ -88,7 +87,7 @@ async function handleEntrar(interaction: ChatInputCommandInteraction): Promise<v
     textChannel: getSendableChannel(interaction),
     ownerUserId: interaction.user.id,
     config,
-    preferences: { level, topic, voiceName },
+    preferences: { level, voiceName },
     onEnded: () => {
       if (activeSessions.get(interaction.guild!.id) === session) {
         activeSessions.delete(interaction.guild!.id);
@@ -100,19 +99,8 @@ async function handleEntrar(interaction: ChatInputCommandInteraction): Promise<v
 
   try {
     await session.start();
-    const levelLabel =
-      level === 'beginner' ? 'Iniciante' : level === 'advanced' ? 'Avançado' : 'Intermediário';
-
     await interaction.editReply(
-      [
-        `🎙️ **Sessão iniciada em ${voiceChannel.name}!**`,
-        `• **Nível:** ${levelLabel}`,
-        `• **Tema:** ${topic}`,
-        `• **Voz:** ${voiceName}`,
-        '',
-        'Pode falar normalmente em inglês! Eu vou esperar você terminar cada frase, responder e te ajudar a corrigir por voz (com transcrição aqui no chat).',
-        '💡 Dica: use fones de ouvido para evitar eco. Comandos úteis: `/tema`, `/nivel`, `/voz`, `/resumo`, `/sair`.',
-      ].join('\n')
+      `🎙️ **Tô na área em ${voiceChannel.name}!** Pode puxar papo em inglês sobre o que quiser — vou conversando de boa e te dando uns toques por voz quando precisar. (Quando acabar, manda \`/sair\`.)`
     );
   } catch (err) {
     session.destroy();
