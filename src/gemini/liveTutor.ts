@@ -1,0 +1,334 @@
+import { EventEmitter } from 'node:events';
+import {
+  EndSensitivity,
+  GoogleGenAI,
+  Modality,
+  StartSensitivity,
+  type LiveServerMessage,
+  type Session,
+} from '@google/genai';
+import type { BotConfig } from '../config.js';
+import {
+  buildSummaryPrompt,
+  buildTutorSystemInstruction,
+  type TutorPreferences,
+} from '../prompts.js';
+
+export interface TranscriptEntry {
+  speaker: 'user' | 'tutor';
+  text: string;
+  timestamp: number;
+}
+
+export interface LiveTutorEvents {
+  ready: [];
+  audio: [pcm24kMono: Buffer];
+  interrupted: [];
+  turnComplete: [];
+  transcript: [entry: TranscriptEntry];
+  reconnecting: [reason: string];
+  error: [err: Error];
+  closed: [reason: string];
+}
+
+export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
+  private readonly liveAi: GoogleGenAI;
+  private readonly summaryAi: GoogleGenAI;
+  private readonly config: BotConfig;
+
+  private prefs: TutorPreferences;
+  private session: Session | null = null;
+  private resumptionHandle: string | undefined;
+  private closing = false;
+  private reconnecting = false;
+
+  private pendingUserTranscript = '';
+  private pendingTutorTranscript = '';
+  private readonly transcriptHistory: TranscriptEntry[] = [];
+
+  constructor(config: BotConfig, initialPrefs: TutorPreferences) {
+    super();
+    this.config = config;
+    this.prefs = { ...initialPrefs };
+
+    // Live API requires v1beta
+    this.liveAi = new GoogleGenAI({
+      apiKey: config.geminiApiKey,
+      httpOptions: { apiVersion: 'v1beta' },
+    });
+
+    // Interactions API for end-of-session study summaries uses default stable v1
+    this.summaryAi = new GoogleGenAI({
+      apiKey: config.geminiApiKey,
+    });
+  }
+
+  get preferences(): TutorPreferences {
+    return { ...this.prefs };
+  }
+
+  get history(): TranscriptEntry[] {
+    return [...this.transcriptHistory];
+  }
+
+  get isConnected(): boolean {
+    return this.session !== null && !this.closing;
+  }
+
+  async connect(greetOnConnect = true): Promise<void> {
+    this.closing = false;
+    await this.openSession();
+    if (greetOnConnect) {
+      this.sendTextPrompt(
+        'The learner just joined the Discord voice call. Greet them warmly in English in 2 short sentences, mention the topic, and ask a friendly opening question.'
+      );
+    }
+  }
+
+  private async openSession(): Promise<void> {
+    const systemText = buildTutorSystemInstruction(this.prefs);
+
+    this.session = await this.liveAi.live.connect({
+      model: this.config.geminiLiveModel,
+      config: {
+        responseModalities: [Modality.AUDIO],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: this.prefs.voiceName,
+            },
+          },
+        },
+        systemInstruction: {
+          parts: [{ text: systemText }],
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        realtimeInputConfig: {
+          automaticActivityDetection: {
+            disabled: false,
+            startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+            endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+            prefixPaddingMs: 200,
+            silenceDurationMs: this.config.vadSilenceDurationMs,
+          },
+        },
+        contextWindowCompression: {
+          slidingWindow: {},
+        },
+        sessionResumption: {
+          handle: this.resumptionHandle,
+        },
+      },
+      callbacks: {
+        onopen: () => {
+          this.reconnecting = false;
+          this.emit('ready');
+        },
+        onmessage: (message: LiveServerMessage) => {
+          this.handleServerMessage(message);
+        },
+        onerror: (event: ErrorEvent) => {
+          const message = event?.message || 'Erro desconhecido na conexão Gemini Live';
+          this.emit('error', new Error(message));
+        },
+        onclose: (event: CloseEvent) => {
+          const reason = `code=${event?.code ?? '?'} reason=${event?.reason || 'none'}`;
+          this.session = null;
+          if (!this.closing && !this.reconnecting && this.resumptionHandle) {
+            void this.reconnect(`Conexão encerrada (${reason})`);
+            return;
+          }
+          if (!this.closing) {
+            this.emit('closed', reason);
+          }
+        },
+      },
+    });
+  }
+
+  private handleServerMessage(message: LiveServerMessage): void {
+    // Track session resumption handle for seamless reconnects on long calls
+    if (message.sessionResumptionUpdate) {
+      const update = message.sessionResumptionUpdate;
+      if (update.resumable && update.newHandle) {
+        this.resumptionHandle = update.newHandle;
+      }
+    }
+
+    // Handle server GoAway warning before connection drops
+    if (message.goAway) {
+      const timeLeft = message.goAway.timeLeft ?? 'breve';
+      void this.reconnect(`Servidor solicitou reconexão (GoAway: ${timeLeft})`);
+      return;
+    }
+
+    const content = message.serverContent;
+    if (!content) return;
+
+    if (content.interrupted) {
+      this.flushTranscripts();
+      this.emit('interrupted');
+    }
+
+    if (content.inputTranscription?.text) {
+      this.pendingUserTranscript += content.inputTranscription.text;
+    }
+
+    if (content.outputTranscription?.text) {
+      this.pendingTutorTranscript += content.outputTranscription.text;
+    }
+
+    // Always process ALL parts in modelTurn
+    if (content.modelTurn?.parts) {
+      for (const part of content.modelTurn.parts) {
+        if (part.inlineData?.data) {
+          const pcmChunk = Buffer.from(part.inlineData.data, 'base64');
+          if (pcmChunk.length > 0) {
+            this.emit('audio', pcmChunk);
+          }
+        }
+      }
+    }
+
+    if (content.turnComplete) {
+      this.flushTranscripts();
+      this.emit('turnComplete');
+    }
+  }
+
+  private flushTranscripts(): void {
+    const userText = this.pendingUserTranscript.trim();
+    if (userText.length > 0) {
+      const entry: TranscriptEntry = {
+        speaker: 'user',
+        text: userText,
+        timestamp: Date.now(),
+      };
+      this.transcriptHistory.push(entry);
+      this.emit('transcript', entry);
+    }
+    this.pendingUserTranscript = '';
+
+    const tutorText = this.pendingTutorTranscript.trim();
+    if (tutorText.length > 0) {
+      const entry: TranscriptEntry = {
+        speaker: 'tutor',
+        text: tutorText,
+        timestamp: Date.now(),
+      };
+      this.transcriptHistory.push(entry);
+      this.emit('transcript', entry);
+    }
+    this.pendingTutorTranscript = '';
+  }
+
+  sendAudioPcm16k(pcm16kMono: Buffer): void {
+    if (!this.session || this.closing || this.reconnecting || pcm16kMono.length === 0) return;
+    try {
+      this.session.sendRealtimeInput({
+        audio: {
+          data: pcm16kMono.toString('base64'),
+          mimeType: 'audio/pcm;rate=16000',
+        },
+      });
+    } catch (err) {
+      this.emit('error', err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  sendTextPrompt(text: string): void {
+    if (!this.session || this.closing) return;
+    try {
+      this.session.sendClientContent({
+        turns: [{ role: 'user', parts: [{ text }] }],
+        turnComplete: true,
+      });
+    } catch (err) {
+      this.emit('error', err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  async updatePreferences(partial: Partial<TutorPreferences>): Promise<void> {
+    const voiceChanged = partial.voiceName !== undefined && partial.voiceName !== this.prefs.voiceName;
+    this.prefs = { ...this.prefs, ...partial };
+
+    if (!this.session || this.closing) return;
+
+    if (voiceChanged) {
+      // Voice is setup-time; reconnect while preserving session context
+      await this.reconnect(`Troca de voz para ${this.prefs.voiceName}`);
+      return;
+    }
+
+    const updatedInstruction = buildTutorSystemInstruction(this.prefs);
+    const dynamicSession = this.session as Session & {
+      sendContextUpdate?: (params: {
+        systemInstruction: { parts: Array<{ text: string }> };
+      }) => void;
+    };
+
+    if (typeof dynamicSession.sendContextUpdate === 'function') {
+      dynamicSession.sendContextUpdate({
+        systemInstruction: { parts: [{ text: updatedInstruction }] },
+      });
+      this.sendTextPrompt(
+        `Context updated. New level: ${this.prefs.level}. New topic: ${this.prefs.topic}. Acknowledge briefly in English and ask a question about the new topic.`
+      );
+    } else {
+      await this.reconnect('Atualização de tema/nível');
+    }
+  }
+
+  private async reconnect(reason: string): Promise<void> {
+    if (this.closing || this.reconnecting) return;
+    this.reconnecting = true;
+    this.emit('reconnecting', reason);
+
+    try {
+      this.session?.close();
+    } catch {
+      // ignore close errors during reconnect
+    }
+    this.session = null;
+
+    try {
+      await this.openSession();
+    } catch (err) {
+      this.reconnecting = false;
+      this.emit('error', err instanceof Error ? err : new Error(String(err)));
+      this.emit('closed', `Falha ao reconectar: ${reason}`);
+    }
+  }
+
+  async generateStudySummary(): Promise<string> {
+    this.flushTranscripts();
+
+    if (this.transcriptHistory.length === 0) {
+      return 'Ainda não há conversa suficiente nesta sessão para gerar um resumo.';
+    }
+
+    const prompt = buildSummaryPrompt(this.transcriptHistory, this.prefs);
+    const interaction = await this.summaryAi.interactions.create({
+      model: this.config.geminiSummaryModel,
+      input: prompt,
+      store: false,
+    });
+
+    return (
+      interaction.output_text?.trim() ||
+      'Não foi possível gerar o resumo da sessão neste momento.'
+    );
+  }
+
+  close(): void {
+    this.closing = true;
+    this.flushTranscripts();
+    try {
+      this.session?.close();
+    } catch {
+      // ignore
+    }
+    this.session = null;
+  }
+}

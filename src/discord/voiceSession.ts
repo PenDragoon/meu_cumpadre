@@ -1,0 +1,356 @@
+import {
+  AudioPlayerStatus,
+  EndBehaviorType,
+  NoSubscriberBehavior,
+  StreamType,
+  VoiceConnectionStatus,
+  createAudioPlayer,
+  createAudioResource,
+  entersState,
+  joinVoiceChannel,
+  type AudioPlayer,
+  type VoiceConnection,
+} from '@discordjs/voice';
+import type { SendableChannels, VoiceBasedChannel } from 'discord.js';
+import prism from 'prism-media';
+import {
+  DiscordToGeminiResampler,
+  GEMINI_FRAME_20MS_BYTES,
+  GeminiToDiscordResampler,
+  computePcmRms,
+} from '../audio/pcm.js';
+import { TurnAudioStream } from '../audio/outputStream.js';
+import type { BotConfig } from '../config.js';
+import { GeminiLiveTutor, type TranscriptEntry } from '../gemini/liveTutor.js';
+import type { TutorPreferences } from '../prompts.js';
+
+const SILENCE_FRAME_16K_20MS = Buffer.alloc(GEMINI_FRAME_20MS_BYTES);
+const SPEECH_RMS_THRESHOLD = 0.008;
+
+export interface SessionStartOptions {
+  voiceChannel: VoiceBasedChannel;
+  textChannel: SendableChannels | null;
+  ownerUserId: string;
+  config: BotConfig;
+  preferences: TutorPreferences;
+  onEnded: () => void;
+}
+
+export class GuildVoiceSession {
+  readonly guildId: string;
+  readonly voiceChannelId: string;
+  readonly ownerUserId: string;
+
+  private readonly textChannel: SendableChannels | null;
+  private readonly config: BotConfig;
+  private readonly onEnded: () => void;
+
+  private readonly connection: VoiceConnection;
+  private readonly player: AudioPlayer;
+  private readonly tutor: GeminiLiveTutor;
+
+  private readonly inputResampler = new DiscordToGeminiResampler();
+  private readonly outputResampler = new GeminiToDiscordResampler();
+
+  private inputPcmBuffer: Buffer = Buffer.alloc(0);
+  private activeDecoderCleanup: (() => void) | null = null;
+  private activeTurnStream: TurnAudioStream | null = null;
+  private pumpTimer: NodeJS.Timeout | null = null;
+
+  private lastUserSpeechAt = Date.now();
+  private tutorIsSpeaking = false;
+  private destroyed = false;
+
+  constructor(options: SessionStartOptions) {
+    this.guildId = options.voiceChannel.guild.id;
+    this.voiceChannelId = options.voiceChannel.id;
+    this.ownerUserId = options.ownerUserId;
+    this.textChannel = options.textChannel;
+    this.config = options.config;
+    this.onEnded = options.onEnded;
+
+    // selfDeaf MUST be false so the bot can hear the user in the voice channel
+    this.connection = joinVoiceChannel({
+      channelId: options.voiceChannel.id,
+      guildId: options.voiceChannel.guild.id,
+      adapterCreator: options.voiceChannel.guild.voiceAdapterCreator,
+      selfDeaf: false,
+      selfMute: false,
+    });
+
+    this.player = createAudioPlayer({
+      behaviors: {
+        noSubscriber: NoSubscriberBehavior.Pause,
+      },
+    });
+    this.connection.subscribe(this.player);
+
+    this.tutor = new GeminiLiveTutor(options.config, options.preferences);
+    this.wireEvents();
+  }
+
+  get preferences(): TutorPreferences {
+    return this.tutor.preferences;
+  }
+
+  async start(): Promise<void> {
+    await entersState(this.connection, VoiceConnectionStatus.Ready, 20_000);
+    await this.tutor.connect(true);
+    this.startAudioPump();
+  }
+
+  async updatePreferences(partial: Partial<TutorPreferences>): Promise<void> {
+    await this.tutor.updatePreferences(partial);
+  }
+
+  async generateSummary(): Promise<string> {
+    return this.tutor.generateStudySummary();
+  }
+
+  sendTextMessageToTutor(text: string): void {
+    this.lastUserSpeechAt = Date.now();
+    this.tutor.sendTextPrompt(text);
+  }
+
+  destroy(reason?: string): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+
+    if (this.pumpTimer) {
+      clearInterval(this.pumpTimer);
+      this.pumpTimer = null;
+    }
+
+    this.activeDecoderCleanup?.();
+    this.activeDecoderCleanup = null;
+
+    this.abortTutorPlayback();
+    this.tutor.close();
+
+    try {
+      this.player.stop(true);
+    } catch {
+      // ignore
+    }
+
+    try {
+      if (this.connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        this.connection.destroy();
+      }
+    } catch {
+      // ignore
+    }
+
+    if (reason) {
+      void this.sendNotice(reason);
+    }
+
+    this.onEnded();
+  }
+
+  private wireEvents(): void {
+    // Monitor Discord voice connection disconnects
+    this.connection.on(VoiceConnectionStatus.Disconnected, async () => {
+      try {
+        await Promise.race([
+          entersState(this.connection, VoiceConnectionStatus.Signalling, 5_000),
+          entersState(this.connection, VoiceConnectionStatus.Connecting, 5_000),
+        ]);
+      } catch {
+        this.destroy('🔌 Fui desconectado do canal de voz. Sessão encerrada.');
+      }
+    });
+
+    // Listen for user speech in Discord
+    const receiver = this.connection.receiver;
+    receiver.speaking.on('start', (userId) => {
+      if (this.destroyed) return;
+      // Focus on the learner who started the session to prevent crosstalk
+      if (userId !== this.ownerUserId) return;
+      this.subscribeToUserAudio(userId);
+    });
+
+    // Monitor Discord AudioPlayer state
+    this.player.on(AudioPlayerStatus.Idle, () => {
+      this.tutorIsSpeaking = false;
+    });
+    this.player.on(AudioPlayerStatus.Playing, () => {
+      this.tutorIsSpeaking = true;
+    });
+    this.player.on('error', (err) => {
+      console.error('[AudioPlayer] erro:', err);
+      this.abortTutorPlayback();
+    });
+
+    // Handle Gemini Live Tutor events
+    this.tutor.on('audio', (pcm24kMono) => {
+      if (this.destroyed) return;
+      const pcm48kStereo = this.outputResampler.process(pcm24kMono);
+      if (pcm48kStereo.length === 0) return;
+
+      if (!this.activeTurnStream) {
+        this.activeTurnStream = new TurnAudioStream();
+        const resource = createAudioResource(this.activeTurnStream, {
+          inputType: StreamType.Raw,
+        });
+        this.player.play(resource);
+      }
+
+      this.activeTurnStream.pushPcm(pcm48kStereo);
+    });
+
+    this.tutor.on('turnComplete', () => {
+      if (this.activeTurnStream) {
+        this.activeTurnStream.finish();
+        this.activeTurnStream = null;
+      }
+      this.outputResampler.reset();
+    });
+
+    this.tutor.on('interrupted', () => {
+      this.abortTutorPlayback();
+    });
+
+    this.tutor.on('transcript', (entry) => {
+      void this.postTranscript(entry);
+    });
+
+    this.tutor.on('reconnecting', (reason) => {
+      console.log(`[GeminiLive] reconectando (${this.guildId}): ${reason}`);
+    });
+
+    this.tutor.on('error', (err) => {
+      console.error(`[GeminiLive] erro (${this.guildId}):`, err);
+    });
+
+    this.tutor.on('closed', (reason) => {
+      if (!this.destroyed) {
+        this.destroy(`⚠️ A conexão com o Gemini Live foi encerrada (${reason}). Use \`/entrar\` para começar novamente.`);
+      }
+    });
+  }
+
+  private subscribeToUserAudio(userId: string): void {
+    // Avoid overlapping decoders for the same user
+    if (this.activeDecoderCleanup) return;
+
+    const opusStream = this.connection.receiver.subscribe(userId, {
+      end: {
+        behavior: EndBehaviorType.AfterSilence,
+        duration: 1500,
+      },
+    });
+
+    const decoder = new prism.opus.Decoder({
+      rate: 48_000,
+      channels: 2,
+      frameSize: 960,
+    });
+
+    const cleanup = () => {
+      if (this.activeDecoderCleanup !== cleanup) return;
+      this.activeDecoderCleanup = null;
+      opusStream.unpipe(decoder);
+      this.inputResampler.reset();
+      setImmediate(() => {
+        if (!opusStream.destroyed) opusStream.destroy();
+        if (!decoder.destroyed) decoder.destroy();
+      });
+    };
+    this.activeDecoderCleanup = cleanup;
+
+    decoder.on('data', (pcm48kStereo: Buffer) => {
+      if (this.destroyed) return;
+      const pcm16kMono = this.inputResampler.process(pcm48kStereo);
+      if (pcm16kMono.length === 0) return;
+
+      if (computePcmRms(pcm16kMono) > SPEECH_RMS_THRESHOLD) {
+        this.lastUserSpeechAt = Date.now();
+      }
+
+      // Cap buffer at ~1 second to prevent unbounded latency buildup
+      const maxBufferedBytes = GEMINI_FRAME_20MS_BYTES * 50;
+      const combined =
+        this.inputPcmBuffer.length > 0
+          ? Buffer.concat([this.inputPcmBuffer, pcm16kMono])
+          : pcm16kMono;
+
+      this.inputPcmBuffer =
+        combined.length > maxBufferedBytes
+          ? combined.subarray(combined.length - maxBufferedBytes)
+          : combined;
+    });
+
+    opusStream.on('error', (err) => {
+      console.warn('[DiscordVoice] opusStream erro:', err.message);
+      cleanup();
+    });
+    decoder.on('error', (err) => {
+      console.warn('[DiscordVoice] opus decoder erro:', err.message);
+      cleanup();
+    });
+    opusStream.on('end', cleanup);
+    decoder.on('end', cleanup);
+
+    opusStream.pipe(decoder);
+  }
+
+  private startAudioPump(): void {
+    // Stream steady 20ms 16kHz PCM frames to Gemini (real audio when speaking, silence otherwise)
+    // so Gemini's server VAD accurately detects end-of-speech after VAD_SILENCE_DURATION_MS.
+    this.pumpTimer = setInterval(() => {
+      if (this.destroyed || !this.tutor.isConnected) return;
+
+      const idleMs = Date.now() - this.lastUserSpeechAt;
+      if (idleMs > this.config.idleTimeoutMs && !this.tutorIsSpeaking) {
+        const mins = Math.round(this.config.idleTimeoutMs / 60_000);
+        this.destroy(
+          `💤 Encerrei a sessão após ${mins} minutos sem fala para economizar sua cota da API. Use \`/entrar\` quando quiser voltar!`
+        );
+        return;
+      }
+
+      if (this.inputPcmBuffer.length >= GEMINI_FRAME_20MS_BYTES) {
+        const frame = this.inputPcmBuffer.subarray(0, GEMINI_FRAME_20MS_BYTES);
+        this.inputPcmBuffer = this.inputPcmBuffer.subarray(GEMINI_FRAME_20MS_BYTES);
+        this.tutor.sendAudioPcm16k(frame);
+      } else {
+        this.tutor.sendAudioPcm16k(SILENCE_FRAME_16K_20MS);
+      }
+    }, 20);
+  }
+
+  private abortTutorPlayback(): void {
+    if (this.activeTurnStream) {
+      this.activeTurnStream.abort();
+      this.activeTurnStream = null;
+    }
+    this.outputResampler.reset();
+    this.tutorIsSpeaking = false;
+    try {
+      this.player.stop(true);
+    } catch {
+      // ignore
+    }
+  }
+
+  private async postTranscript(entry: TranscriptEntry): Promise<void> {
+    if (!this.textChannel) return;
+    const prefix = entry.speaker === 'user' ? '🗣️ **Você:**' : '🎓 **Tutor:**';
+    const text = entry.text.slice(0, 1900);
+    try {
+      await this.textChannel.send(`${prefix} ${text}`);
+    } catch {
+      // Ignore if bot lacks SendMessages permission in the text channel
+    }
+  }
+
+  private async sendNotice(message: string): Promise<void> {
+    if (!this.textChannel) return;
+    try {
+      await this.textChannel.send(message);
+    } catch {
+      // ignore
+    }
+  }
+}
