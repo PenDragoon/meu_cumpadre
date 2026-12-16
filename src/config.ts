@@ -1,7 +1,5 @@
 import 'dotenv/config';
 
-export type ProficiencyLevel = 'beginner' | 'intermediate' | 'advanced';
-
 export interface BotConfig {
   discordToken: string;
   discordClientId: string;

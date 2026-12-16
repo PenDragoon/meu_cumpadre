@@ -8,7 +8,7 @@ import {
   type Session,
 } from '@google/genai';
 import type { BotConfig } from '../config.js';
-import type { ExtractedMemoryDelta, UserMemory } from '../memory/memoryStore.js';
+import { isCefrLevel, type ExtractedMemoryDelta, type UserMemory } from '../memory/memoryStore.js';
 import {
   buildMemoryExtractionPrompt,
   buildSummaryPrompt,
@@ -390,7 +390,9 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
 
     const parsed = JSON.parse(cleaned) as Partial<ExtractedMemoryDelta>;
     return {
-      newFacts: Array.isArray(parsed.newFacts) ? parsed.newFacts.filter((x): x is string => typeof x === 'string') : [],
+      newFacts: Array.isArray(parsed.newFacts)
+        ? parsed.newFacts.filter((x): x is string => typeof x === 'string')
+        : [],
       mistakes: Array.isArray(parsed.mistakes)
         ? parsed.mistakes.filter(
             (m): m is { mistake: string; betterForm: string } =>
@@ -401,6 +403,14 @@ export class GeminiLiveTutor extends EventEmitter<LiveTutorEvents> {
       followUps: Array.isArray(parsed.followUps)
         ? parsed.followUps.filter((x): x is string => typeof x === 'string')
         : [],
+      assessedLevel: isCefrLevel(parsed.assessedLevel) ? parsed.assessedLevel : undefined,
+      levelReason: typeof parsed.levelReason === 'string' ? parsed.levelReason : undefined,
+      strengths: Array.isArray(parsed.strengths)
+        ? parsed.strengths.filter((x): x is string => typeof x === 'string')
+        : undefined,
+      focusAreas: Array.isArray(parsed.focusAreas)
+        ? parsed.focusAreas.filter((x): x is string => typeof x === 'string')
+        : undefined,
     };
   }
 

@@ -1,25 +1,26 @@
-import type { ProficiencyLevel } from './config.js';
-import { formatMemoryForPrompt, type UserMemory } from './memory/memoryStore.js';
+import { formatMemoryForPrompt, type CefrLevel, type UserMemory } from './memory/memoryStore.js';
 
 export interface TutorPreferences {
-  level: ProficiencyLevel;
+  level: CefrLevel;
   topic?: string;
   voiceName: string;
 }
 
-const LEVEL_GUIDANCE: Record<ProficiencyLevel, string> = {
-  beginner:
-    'Your friend is a BEGINNER (A1-A2). Speak a bit slower with clear, simple everyday English and short sentences. If they get totally stuck, drop a quick hint in Brazilian Portuguese and smoothly go back to English.',
-  intermediate:
-    'Your friend is INTERMEDIATE (B1-B2). Talk like a normal friend at a relaxed, clear conversational pace. Help them sound more natural with phrasing, prepositions, verb tenses, and pronunciation. Stick to English unless they ask something in Portuguese.',
-  advanced:
-    'Your friend is ADVANCED (C1-C2). Talk at full natural native speed with everyday slang, gamer/tech idioms, and nuance. Help polish subtle phrasing, collocations, and pronunciation.',
+const CEFR_GUIDANCE: Record<CefrLevel, string> = {
+  A1: 'A1 (Starter): Keep sentences very short and clear, speak noticeably slower, stick to basic everyday words, and feel free to drop a quick Brazilian Portuguese hint if they freeze.',
+  A2: 'A2 (Elementary): Speak clearly and slightly slower than native pace, use everyday expressions, and help them build full sentences in past/present/future.',
+  B1: 'B1 (Intermediate — comfortable with basics, building fluency): Talk at a natural but clear conversational pace. Introduce useful phrasal verbs and real tech/corporate slang one at a time, and gently polish verb tenses, prepositions, word order, and pronunciation so they bridge up toward B2.',
+  B2: 'B2 (Upper-Intermediate): Talk at near-native speed with natural idioms, gamer/tech slang, and corporate dev expressions. Focus on sounding genuinely natural, smoother phrasing, and subtle pronunciation.',
+  C1: 'C1 (Advanced): Full native conversational speed, nuance, humor, idioms, and concise phrasing. Only jump in on subtle unnatural phrasing, collocations, or pronunciation slips.',
+  C2: 'C2 (Mastery): Chat completely like two native peers; only point out ultra-subtle phrasing or accent tweaks when genuinely helpful.',
 };
 
 export function buildTutorSystemInstruction(
   prefs: TutorPreferences,
   memory?: UserMemory
 ): string {
+  const effectiveLevel: CefrLevel = memory?.englishProfile.cefrLevel ?? prefs.level;
+
   const topicLine = prefs.topic
     ? `Optional focus your friend asked for today: ${prefs.topic}. Keep it relaxed and conversational.`
     : 'No fixed lesson topic — just hang out and chat naturally like real Discord buddies about gaming (especially World of Warcraft), tech, dev life, bugs, side projects, or whatever else is on their mind today.';
@@ -51,7 +52,10 @@ export function buildTutorSystemInstruction(
     '- Naturally weave real tech-company & startup slang into conversation when talking about work/coding (e.g., "ship it", "push to prod", "scope creep", "tech debt", "blocker", "low-hanging fruit", "circle back", "ping me", "sync up", "deep dive", "bandwidth", "move the needle", "LGTM", "hotfix", "rubber-ducking", "bikeshedding", "yak shaving", "on-call", "post-mortem", "edge case", "touch base", "take this offline").',
     '- Whenever a cool tech/corporate expression fits what your friend is trying to say — or when they ask for slang — briefly explain what it means in real US/remote tech teams and invite them to try using it in a sentence.',
     '',
-    `Friend's English level: ${LEVEL_GUIDANCE[prefs.level]}`,
+    'ADAPTIVE LEVEL CALIBRATION (LEARN & ADAPT AUTOMATICALLY):',
+    `- Baseline estimate: ${CEFR_GUIDANCE[effectiveLevel]}`,
+    '- Listen actively to how your friend ACTUALLY speaks in real time and calibrate on the fly: if they are flowing easily, gently nudge them one step higher (richer vocab, faster natural cadence, tech idioms); if they hesitate or search for words, slow down a bit, simplify, and help them finish the thought smoothly.',
+    '- Never quiz them awkwardly about their level — just learn it naturally from how they talk.',
     topicLine,
     memoryBlock,
     '',
@@ -84,13 +88,13 @@ export function buildSummaryPrompt(
 
   return [
     'Você é um amigo fluente em inglês fazendo um resumo leve e prático da conversa de voz no Discord com seu amigo brasileiro.',
-    `Nível: ${prefs.level}${topicInfo}.`,
+    `Nível estimado: ${prefs.level}${topicInfo}.`,
     '',
     'Crie um resumo objetivo em Português do Brasil (Markdown do Discord, até 1800 caracteres) contendo:',
     '1. **Mandou bem em**: o que soou natural na conversa.',
     '2. **Ajustes rápidos**: lista curta com "Como você disse -> Jeito mais natural" (máximo 5 itens).',
-    '3. **Expressões legais** que apareceram no papo.',
-    '4. **Dica pro próximo papo**: 1 dica prática e simples.',
+    '3. **Expressões e gírias úteis** que apareceram no papo.',
+    '4. **Dica pro próximo papo**: 1 dica prática e simples para subir de nível.',
     '',
     'Transcrição da conversa:',
     formatted,
@@ -106,17 +110,22 @@ export function buildMemoryExtractionPrompt(
     .join('\n');
 
   return [
-    'Extract persistent buddy-memory updates from this Discord English practice conversation.',
+    'Extract persistent buddy-memory updates AND assess the friend\'s real spoken English CEFR level from this Discord conversation.',
     'Return ONLY valid JSON matching this exact schema (no markdown fences, no extra text):',
     '{',
     '  "newFacts": ["short concrete facts learned about the friend (games/classes played, dev stack, projects, preferences, life details) that are NOT already in existing facts"],',
     '  "mistakes": [{"mistake": "short description or phrase the friend said wrong", "betterForm": "more natural English form"}],',
     '  "sessionSummary": "2 short sentences in English summarizing what you two talked about today",',
-    '  "followUps": ["1 to 2 casual things Alex can ask about in the next call, e.g. How did the raid go?"]',
+    '  "followUps": ["1 to 2 casual things Alex can ask about in the next call, e.g. How did the raid go?"],',
+    '  "assessedLevel": "A1 | A2 | B1 | B2 | C1 | C2 (realistic CEFR estimate based on how the friend actually spoke; keep current level if too short to judge)",',
+    '  "levelReason": "1 concise sentence explaining their current speaking level and what will take them to the next level",',
+    '  "strengths": ["1 to 3 concrete English strengths observed"],',
+    '  "focusAreas": ["1 to 3 concrete areas to work on next (grammar, vocab, or phrasing)"]',
     '}',
     '',
-    'Keep arrays concise (max 5 newFacts, max 5 mistakes, max 2 followUps). Only include real details from the transcript.',
+    'Keep arrays concise (max 5 newFacts, max 5 mistakes, max 2 followUps, max 3 strengths, max 3 focusAreas). Only include real details from the transcript.',
     '',
+    `Current estimated CEFR level: ${existingMemory.englishProfile.cefrLevel}`,
     `Existing facts already known: ${JSON.stringify(existingMemory.profile.facts)}`,
     '',
     'Conversation transcript:',

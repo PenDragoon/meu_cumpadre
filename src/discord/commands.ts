@@ -14,25 +14,7 @@ export const PRESET_VOICES = [
 export const slashCommands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = [
   new SlashCommandBuilder()
     .setName('meu-cumpadre')
-    .setDescription('Entra na call para bater um papo casual em inglês com correções por voz')
-    .addStringOption((opt) =>
-      opt
-        .setName('nivel')
-        .setDescription('Seu nível atual de inglês (opcional, padrão: intermediário)')
-        .setRequired(false)
-        .addChoices(
-          { name: 'Iniciante (A1-A2)', value: 'beginner' },
-          { name: 'Intermediário (B1-B2)', value: 'intermediate' },
-          { name: 'Avançado (C1-C2)', value: 'advanced' }
-        )
-    )
-    .addStringOption((opt) =>
-      opt
-        .setName('voz')
-        .setDescription('Voz do cumpadre (opcional)')
-        .setRequired(false)
-        .addChoices(...PRESET_VOICES)
-    )
+    .setDescription('Chama o Cumpadre pra call — papo casual em inglês adaptado ao seu nível automaticamente')
     .toJSON(),
 
   new SlashCommandBuilder()
@@ -54,16 +36,19 @@ export const slashCommands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = 
 
   new SlashCommandBuilder()
     .setName('nivel')
-    .setDescription('Altera o nível de dificuldade da conversa sem sair da call')
+    .setDescription('Ajusta manualmente o nível CEFR (normalmente o Cumpadre aprende sozinho)')
     .addStringOption((opt) =>
       opt
         .setName('valor')
-        .setDescription('Nível desejado')
+        .setDescription('Nível CEFR desejado')
         .setRequired(true)
         .addChoices(
-          { name: 'Iniciante (A1-A2)', value: 'beginner' },
-          { name: 'Intermediário (B1-B2)', value: 'intermediate' },
-          { name: 'Avançado (C1-C2)', value: 'advanced' }
+          { name: 'A1 (Iniciante)', value: 'A1' },
+          { name: 'A2 (Básico)', value: 'A2' },
+          { name: 'B1 (Intermediário)', value: 'B1' },
+          { name: 'B2 (Intermediário Avançado)', value: 'B2' },
+          { name: 'C1 (Avançado)', value: 'C1' },
+          { name: 'C2 (Fluente)', value: 'C2' }
         )
     )
     .toJSON(),

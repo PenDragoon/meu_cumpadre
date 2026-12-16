@@ -1,6 +1,18 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+export type CefrLevel = 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2';
+
+export const VALID_CEFR_LEVELS: readonly CefrLevel[] = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'] as const;
+
+export interface EnglishProfile {
+  cefrLevel: CefrLevel;
+  levelReason: string;
+  strengths: string[];
+  focusAreas: string[];
+  preferredVoice?: string;
+}
+
 export interface RecurringMistake {
   mistake: string;
   betterForm: string;
@@ -17,6 +29,7 @@ export interface SessionMemoryEntry {
 export interface UserMemory {
   userId: string;
   displayName: string;
+  englishProfile: EnglishProfile;
   profile: {
     occupation: string;
     interests: string[];
@@ -33,16 +46,31 @@ export interface ExtractedMemoryDelta {
   mistakes: Array<{ mistake: string; betterForm: string }>;
   sessionSummary: string;
   followUps: string[];
+  assessedLevel?: CefrLevel;
+  levelReason?: string;
+  strengths?: string[];
+  focusAreas?: string[];
 }
 
 const MAX_FACTS = 25;
 const MAX_MISTAKES = 10;
 const MAX_RECENT_SESSIONS = 6;
+const MAX_PROFILE_ITEMS = 5;
+
+export function isCefrLevel(value: unknown): value is CefrLevel {
+  return typeof value === 'string' && (VALID_CEFR_LEVELS as readonly string[]).includes(value);
+}
 
 export function createDefaultUserMemory(userId: string, displayName: string): UserMemory {
   return {
     userId,
     displayName,
+    englishProfile: {
+      cefrLevel: 'B1',
+      levelReason: 'Initial estimate around B1; adapting automatically as we talk.',
+      strengths: [],
+      focusAreas: [],
+    },
     profile: {
       occupation: 'Software Developer',
       interests: [
@@ -75,11 +103,25 @@ export class MemoryStore {
     const filePath = this.getFilePath(userId);
     try {
       const raw = await readFile(filePath, 'utf8');
-      const parsed = JSON.parse(raw) as UserMemory;
-      if (displayName && parsed.displayName !== displayName) {
-        parsed.displayName = displayName;
-      }
-      return parsed;
+      const parsed = JSON.parse(raw) as Partial<UserMemory>;
+      const defaults = createDefaultUserMemory(userId, displayName);
+      const memory: UserMemory = {
+        ...defaults,
+        ...parsed,
+        userId,
+        displayName: displayName || parsed.displayName || defaults.displayName,
+        englishProfile: {
+          ...defaults.englishProfile,
+          ...(parsed.englishProfile ?? {}),
+        },
+        profile: {
+          ...defaults.profile,
+          ...(parsed.profile ?? {}),
+        },
+        recurringMistakes: Array.isArray(parsed.recurringMistakes) ? parsed.recurringMistakes : [],
+        recentSessions: Array.isArray(parsed.recentSessions) ? parsed.recentSessions : [],
+      };
+      return memory;
     } catch {
       const initial = createDefaultUserMemory(userId, displayName);
       await this.save(initial);
@@ -98,9 +140,32 @@ export class MemoryStore {
     const memory = await this.load(userId, displayName);
     const cleaned = fact.trim();
     if (cleaned.length > 0) {
-      this.mergeFacts(memory, [cleaned]);
+      this.mergeStrings(memory.profile.facts, [cleaned], MAX_FACTS);
       await this.save(memory);
     }
+    return memory;
+  }
+
+  async setPreferredVoice(
+    userId: string,
+    displayName: string,
+    voiceName: string
+  ): Promise<UserMemory> {
+    const memory = await this.load(userId, displayName);
+    memory.englishProfile.preferredVoice = voiceName;
+    await this.save(memory);
+    return memory;
+  }
+
+  async setManualLevel(
+    userId: string,
+    displayName: string,
+    cefrLevel: CefrLevel
+  ): Promise<UserMemory> {
+    const memory = await this.load(userId, displayName);
+    memory.englishProfile.cefrLevel = cefrLevel;
+    memory.englishProfile.levelReason = `Manually set to ${cefrLevel}; continuing to adapt automatically.`;
+    await this.save(memory);
     return memory;
   }
 
@@ -111,8 +176,24 @@ export class MemoryStore {
   ): Promise<UserMemory> {
     const memory = await this.load(userId, displayName);
 
-    this.mergeFacts(memory, delta.newFacts);
+    this.mergeStrings(memory.profile.facts, delta.newFacts, MAX_FACTS);
     this.mergeMistakes(memory, delta.mistakes);
+
+    if (delta.assessedLevel && isCefrLevel(delta.assessedLevel)) {
+      memory.englishProfile.cefrLevel = delta.assessedLevel;
+    }
+    if (delta.levelReason?.trim()) {
+      memory.englishProfile.levelReason = delta.levelReason.trim();
+    }
+    if (delta.strengths && delta.strengths.length > 0) {
+      this.mergeStrings(memory.englishProfile.strengths, delta.strengths, MAX_PROFILE_ITEMS);
+    }
+    if (delta.focusAreas && delta.focusAreas.length > 0) {
+      memory.englishProfile.focusAreas = delta.focusAreas
+        .map((f) => f.trim())
+        .filter(Boolean)
+        .slice(0, MAX_PROFILE_ITEMS);
+    }
 
     if (delta.sessionSummary.trim().length > 0) {
       memory.recentSessions.unshift({
@@ -131,18 +212,18 @@ export class MemoryStore {
     return memory;
   }
 
-  private mergeFacts(memory: UserMemory, newFacts: string[]): void {
-    const existingLower = new Set(memory.profile.facts.map((f) => f.toLowerCase()));
-    for (const rawFact of newFacts) {
-      const fact = rawFact.trim();
-      if (!fact) continue;
-      if (!existingLower.has(fact.toLowerCase())) {
-        memory.profile.facts.push(fact);
-        existingLower.add(fact.toLowerCase());
+  private mergeStrings(target: string[], incoming: string[], maxItems: number): void {
+    const existingLower = new Set(target.map((s) => s.toLowerCase()));
+    for (const raw of incoming) {
+      const cleaned = raw.trim();
+      if (!cleaned) continue;
+      if (!existingLower.has(cleaned.toLowerCase())) {
+        target.push(cleaned);
+        existingLower.add(cleaned.toLowerCase());
       }
     }
-    if (memory.profile.facts.length > MAX_FACTS) {
-      memory.profile.facts = memory.profile.facts.slice(-MAX_FACTS);
+    if (target.length > maxItems) {
+      target.splice(0, target.length - maxItems);
     }
   }
 
@@ -182,12 +263,21 @@ export class MemoryStore {
 }
 
 export function formatMemoryForPrompt(memory: UserMemory): string {
+  const ep = memory.englishProfile;
   const lines: string[] = [
     `Friend's name/handle: ${memory.displayName}`,
+    `Current estimated English level: ${ep.cefrLevel} (${ep.levelReason})`,
     `Occupation: ${memory.profile.occupation}`,
     `Main interests: ${memory.profile.interests.join(', ')}`,
     `Previous voice hangouts together: ${memory.totalSessions}`,
   ];
+
+  if (ep.strengths.length > 0) {
+    lines.push(`Observed English strengths: ${ep.strengths.join('; ')}`);
+  }
+  if (ep.focusAreas.length > 0) {
+    lines.push(`Current areas to help level up: ${ep.focusAreas.join('; ')}`);
+  }
 
   if (memory.profile.facts.length > 0) {
     lines.push('Things you remember about your friend:');
@@ -217,11 +307,20 @@ export function formatMemoryForPrompt(memory: UserMemory): string {
 }
 
 export function formatMemoryForDiscord(memory: UserMemory): string {
+  const ep = memory.englishProfile;
   const lines: string[] = [
     `🧠 **Memória do Cumpadre sobre ${memory.displayName}** (${memory.totalSessions} papos salvos)`,
+    `• **Nível estimado:** **${ep.cefrLevel}** — *${ep.levelReason}*`,
     `• **Trabalho:** ${memory.profile.occupation}`,
     `• **Interesses:** ${memory.profile.interests.join(', ')}`,
   ];
+
+  if (ep.strengths.length > 0) {
+    lines.push(`• **Pontos fortes:** ${ep.strengths.join(', ')}`);
+  }
+  if (ep.focusAreas.length > 0) {
+    lines.push(`• **Foco pra evoluir:** ${ep.focusAreas.join(', ')}`);
+  }
 
   if (memory.profile.facts.length > 0) {
     lines.push('', '**Coisas que eu lembro de você:**');
@@ -244,6 +343,6 @@ export function formatMemoryForDiscord(memory: UserMemory): string {
     }
   }
 
-  lines.push('', '💡 Dica: use `/lembrar <fato>` se quiser que eu guarde algo novo sobre você!');
+  lines.push('', '💡 Dica: o nível se ajusta sozinho a cada call! Use `/lembrar <fato>` para salvar algo novo.');
   return lines.join('\n').slice(0, 1950);
 }

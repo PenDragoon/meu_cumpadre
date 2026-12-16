@@ -10,10 +10,14 @@ import {
   type SendableChannels,
 } from 'discord.js';
 import { generateDependencyReport } from '@discordjs/voice';
-import { loadConfig, type ProficiencyLevel } from './config.js';
+import { loadConfig } from './config.js';
 import { slashCommands } from './discord/commands.js';
 import { GuildVoiceSession } from './discord/voiceSession.js';
-import { MemoryStore, formatMemoryForDiscord } from './memory/memoryStore.js';
+import {
+  MemoryStore,
+  formatMemoryForDiscord,
+  type CefrLevel,
+} from './memory/memoryStore.js';
 
 const config = loadConfig();
 const memoryStore = new MemoryStore();
@@ -79,13 +83,13 @@ async function handleEntrar(interaction: ChatInputCommandInteraction): Promise<v
     return;
   }
 
-  const level = (interaction.options.getString('nivel') as ProficiencyLevel | null) ?? 'intermediate';
-  const voiceName = interaction.options.getString('voz') ?? config.defaultVoiceName;
   const displayName = interaction.member.displayName || interaction.user.username;
 
   await interaction.deferReply();
 
   const userMemory = await memoryStore.load(interaction.user.id, displayName);
+  const level = userMemory.englishProfile.cefrLevel;
+  const voiceName = userMemory.englishProfile.preferredVoice ?? config.defaultVoiceName;
 
   const session = new GuildVoiceSession({
     voiceChannel,
@@ -109,14 +113,14 @@ async function handleEntrar(interaction: ChatInputCommandInteraction): Promise<v
     await session.start();
     const memoryHint =
       userMemory.totalSessions > 0
-        ? `🧠 Memória carregada (${userMemory.totalSessions} papo(s) anteriores lembrados).`
-        : '🧠 Memória ativada! Tudo que a gente conversar fica salvo pras próximas calls.';
+        ? `🧠 Memória carregada (nível atual **${level}**, ${userMemory.totalSessions} papo(s) lembrados — vou adaptando conforme a gente conversa).`
+        : `🧠 Nível inicial **${level}** (vou aprendendo seu nível real e me adaptando sozinho a cada call!).`;
 
     await interaction.editReply(
       [
         `🎙️ **Tô na área em ${voiceChannel.name}!** Pode puxar papo em inglês sobre WoW, dev, tech ou o que der na telha.`,
         memoryHint,
-        '💡 Comandos extras: `/memoria`, `/lembrar`, `/resumo`, `/sair`.',
+        '💡 Extras: `/giria`, `/memoria`, `/lembrar`, `/voz`, `/resumo`, `/sair`.',
       ].join('\n')
     );
   } catch (err) {
@@ -182,37 +186,46 @@ async function handleTema(interaction: ChatInputCommandInteraction): Promise<voi
 }
 
 async function handleNivel(interaction: ChatInputCommandInteraction): Promise<void> {
-  if (!interaction.guildId) return;
-  const session = activeSessions.get(interaction.guildId);
-  if (!session) {
-    await interaction.reply({
-      content: 'Entre primeiro na call com `/meu-cumpadre` para trocar o nível.',
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
+  const level = interaction.options.getString('valor', true) as CefrLevel;
+  const displayName =
+    interaction.member instanceof GuildMember
+      ? interaction.member.displayName
+      : interaction.user.username;
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const updated = await memoryStore.setManualLevel(interaction.user.id, displayName, level);
+
+  if (interaction.guildId) {
+    const session = activeSessions.get(interaction.guildId);
+    if (session && session.ownerUserId === interaction.user.id) {
+      session.refreshMemory(updated);
+      await session.updatePreferences({ level });
+    }
   }
 
-  const level = interaction.options.getString('valor', true) as ProficiencyLevel;
-  await interaction.deferReply();
-  await session.updatePreferences({ level });
-  await interaction.editReply(`📊 Nível atualizado para: **${level}**`);
+  await interaction.editReply(
+    `📊 Nível ajustado para **${level}** (salvo na memória — continuo me adaptando automaticamente conforme você evolui!).`
+  );
 }
 
 async function handleVoz(interaction: ChatInputCommandInteraction): Promise<void> {
-  if (!interaction.guildId) return;
-  const session = activeSessions.get(interaction.guildId);
-  if (!session) {
-    await interaction.reply({
-      content: 'Entre primeiro na call com `/meu-cumpadre` para trocar a voz.',
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
+  const voiceName = interaction.options.getString('nome', true);
+  const displayName =
+    interaction.member instanceof GuildMember
+      ? interaction.member.displayName
+      : interaction.user.username;
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  await memoryStore.setPreferredVoice(interaction.user.id, displayName, voiceName);
+
+  if (interaction.guildId) {
+    const session = activeSessions.get(interaction.guildId);
+    if (session && session.ownerUserId === interaction.user.id) {
+      await session.updatePreferences({ voiceName });
+    }
   }
 
-  const voiceName = interaction.options.getString('nome', true);
-  await interaction.deferReply();
-  await session.updatePreferences({ voiceName });
-  await interaction.editReply(`🗣️ Voz atualizada para: **${voiceName}**`);
+  await interaction.editReply(`🗣️ Voz salva e atualizada para **${voiceName}**!`);
 }
 
 async function handleResumo(interaction: ChatInputCommandInteraction): Promise<void> {
