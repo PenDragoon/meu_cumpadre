@@ -29,6 +29,8 @@ const SILENCE_FRAME_16K_20MS = Buffer.alloc(GEMINI_FRAME_20MS_BYTES);
 const SPEECH_RMS_THRESHOLD = 0.008;
 // Keepalive before Gemini Live API's 120s inactivity timeout without streaming continuous silence
 const KEEPALIVE_INTERVAL_MS = 90_000;
+// Pre-buffer ~100ms of 48kHz stereo PCM before starting playback to eliminate choppy first-frame jitter
+const OUTPUT_PREBUFFER_BYTES = 19_200;
 
 export interface SessionStartOptions {
   voiceChannel: VoiceBasedChannel;
@@ -64,6 +66,8 @@ export class GuildVoiceSession {
   private inputPcmBuffer: Buffer = Buffer.alloc(0);
   private activeDecoderCleanup: (() => void) | null = null;
   private activeTurnStream: TurnAudioStream | null = null;
+  private pendingOutputChunks: Buffer[] = [];
+  private pendingOutputBytes = 0;
   private pumpTimer: NodeJS.Timeout | null = null;
 
   private lastUserSpeechAt = Date.now();
@@ -236,18 +240,25 @@ export class GuildVoiceSession {
       const pcm48kStereo = this.outputResampler.process(pcm24kMono);
       if (pcm48kStereo.length === 0) return;
 
-      if (!this.activeTurnStream) {
-        this.activeTurnStream = new TurnAudioStream();
-        const resource = createAudioResource(this.activeTurnStream, {
-          inputType: StreamType.Raw,
-        });
-        this.player.play(resource);
+      if (this.activeTurnStream) {
+        this.activeTurnStream.pushPcm(pcm48kStereo);
+        return;
       }
 
-      this.activeTurnStream.pushPcm(pcm48kStereo);
+      // Accumulate small jitter pre-buffer before starting Discord AudioPlayer
+      this.pendingOutputChunks.push(pcm48kStereo);
+      this.pendingOutputBytes += pcm48kStereo.length;
+
+      if (this.pendingOutputBytes >= OUTPUT_PREBUFFER_BYTES) {
+        this.startTurnPlayback();
+      }
     });
 
     this.tutor.on('turnComplete', () => {
+      // Flush very short responses that never hit the pre-buffer threshold
+      if (!this.activeTurnStream && this.pendingOutputBytes > 0) {
+        this.startTurnPlayback();
+      }
       if (this.activeTurnStream) {
         this.activeTurnStream.finish();
         this.activeTurnStream = null;
@@ -392,7 +403,24 @@ export class GuildVoiceSession {
     }, 20);
   }
 
+  private startTurnPlayback(): void {
+    const stream = new TurnAudioStream();
+    for (const chunk of this.pendingOutputChunks) {
+      stream.pushPcm(chunk);
+    }
+    this.pendingOutputChunks = [];
+    this.pendingOutputBytes = 0;
+
+    this.activeTurnStream = stream;
+    const resource = createAudioResource(stream, {
+      inputType: StreamType.Raw,
+    });
+    this.player.play(resource);
+  }
+
   private abortTutorPlayback(): void {
+    this.pendingOutputChunks = [];
+    this.pendingOutputBytes = 0;
     if (this.activeTurnStream) {
       this.activeTurnStream.abort();
       this.activeTurnStream = null;

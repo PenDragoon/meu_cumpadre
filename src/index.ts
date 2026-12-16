@@ -270,6 +270,27 @@ async function handleLembrar(interaction: ChatInputCommandInteraction): Promise<
   });
 }
 
+async function handleGiria(interaction: ChatInputCommandInteraction): Promise<void> {
+  if (!interaction.guildId) return;
+  const session = activeSessions.get(interaction.guildId);
+  if (!session) {
+    await interaction.reply({
+      content: 'Entre primeiro na call com `/meu-cumpadre` para eu te ensinar uma gíria tech por voz!',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  session.sendTextMessageToTutor(
+    'Your friend wants to learn a real corporate/tech English slang expression right now. Pick ONE genuinely useful expression devs and tech teams use in Slack or standups (something you have not taught yet this call), explain it casually in 1-2 sentences with a realistic dev example, and challenge them to use it in a sentence of their own.'
+  );
+
+  await interaction.reply({
+    content: '💼 Pedi pro Cumpadre soltar uma gíria real do mundo corporativo tech agora na voz!',
+    flags: MessageFlags.Ephemeral,
+  });
+}
+
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`[Bot] Online como ${readyClient.user.tag}`);
   console.log('[Voice Dependencies]\n' + generateDependencyReport());
@@ -308,6 +329,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
         break;
       case 'lembrar':
         await handleLembrar(interaction);
+        break;
+      case 'giria':
+        await handleGiria(interaction);
         break;
       default:
         break;

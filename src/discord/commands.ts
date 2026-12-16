@@ -1,12 +1,14 @@
 import { SlashCommandBuilder, type RESTPostAPIChatInputApplicationCommandsJSONBody } from 'discord.js';
 
 export const PRESET_VOICES = [
-  { name: 'Aoede (Feminina natural)', value: 'Aoede' },
-  { name: 'Puck (Masculina amigável)', value: 'Puck' },
-  { name: 'Kore (Feminina clara)', value: 'Kore' },
-  { name: 'Charon (Masculina calma)', value: 'Charon' },
-  { name: 'Fenrir (Masculina expressiva)', value: 'Fenrir' },
-  { name: 'Leda (Feminina jovem)', value: 'Leda' },
+  { name: 'Brio (Masculina 29a, estilo podcast West Coast)', value: 'en-us-brio' },
+  { name: 'Achird (Masculina quente e descontraída)', value: 'Achird' },
+  { name: 'Podcast Host (Masculina 31a, papo natural)', value: 'en-us-assistant-2' },
+  { name: 'Gero (Masculina jovem 22a, casual)', value: 'en-us-gero' },
+  { name: 'Callirrhoe (Feminina relaxada e casual)', value: 'Callirrhoe' },
+  { name: 'West Coast Chill (Feminina tranquila)', value: 'en-us-assistant-8' },
+  { name: 'Puck (Masculina expressiva)', value: 'Puck' },
+  { name: 'Aoede (Feminina clássica)', value: 'Aoede' },
 ] as const;
 
 export const slashCommands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = [
@@ -98,5 +100,10 @@ export const slashCommands: RESTPostAPIChatInputApplicationCommandsJSONBody[] = 
         .setRequired(true)
         .setMaxLength(200)
     )
+    .toJSON(),
+
+  new SlashCommandBuilder()
+    .setName('giria')
+    .setDescription('O Cumpadre ensina na voz uma gíria real do mundo corporativo tech para você treinar')
     .toJSON(),
 ];
